@@ -1,0 +1,30 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & Google Drive credentials
+.env
+credentials/
+oauth_client_secret.json
+oauth_token.json
+service_account.json
+*service_account*.json
+*oauth_token*.json
+*client_secret*.json
+
+# Local runtime state & vector indices
+storage/
+*.db
+*.db-wal
+*.db-shm
+*.faiss
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/

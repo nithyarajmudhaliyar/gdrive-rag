@@ -1,0 +1,43 @@
+# Acme Cloud Services — Employee Leave & Hybrid Remote Work Policy
+
+Effective Date: January 1, 2026
+Document Owner: People Operations (HR)
+Applies To: All Full-Time Employees
+
+## 1. Paid Time Off (PTO)
+
+Full-time employees accrue 20 days (160 hours) of Paid Time Off per calendar year, accrued evenly on a bi-weekly basis starting on the first day of employment. Employees with 5 or more years of continuous tenure accrue 25 days (200 hours) per year.
+
+- Carry-over limit: Up to 5 unused PTO days (40 hours) automatically carry over into the next calendar year. Additional unused days expire on December 31 unless prohibited by local statutory law.
+- Notice guidelines: Requests of 1 to 2 days require at least 3 business days notice; requests of 3 to 5 days require 2 weeks notice; vacations longer than 5 consecutive business days require 30 days advance manager approval.
+- Company holidays: Acme Cloud observes 11 paid public holidays per year plus a paid winter recharge closure between December 26 and December 31.
+
+## 2. Sick Leave & Wellness Days
+
+Employees receive 10 paid sick leave days (80 hours) granted upfront at the start of each calendar year for personal illness, mental health recovery, preventive medical appointments, or caring for an immediate family member.
+
+- Unused sick leave days do not carry over and are not paid out upon separation unless required by state or national law.
+- A doctor's note is only required for absences exceeding 3 consecutive working days.
+- In addition, employees may take 2 floating wellness days per year with 24 hours notice to their manager.
+
+## 3. Parental, Bereavement & Jury Duty Leave
+
+- Parental leave: 16 weeks of 100% paid parental leave for primary caregivers and 12 weeks of 100% paid leave for secondary caregivers, usable within 12 months of birth, adoption, or foster placement.
+- Bereavement leave: Up to 5 paid business days following the loss of an immediate family member, and 2 paid days for extended family members.
+- Jury duty and civic obligations: Fully paid leave for the duration of mandated service upon submission of the official court summons.
+
+## 4. Hybrid Work Model & Core In-Office Days
+
+Acme Cloud operates a flexible hybrid model for employees residing within 35 miles of a regional office hub.
+
+- Core in-office collaboration days: Tuesday, Wednesday, and Thursday.
+- Optional remote days: Monday and Friday.
+- Core working hours for synchronous collaboration across teams are 10:00 AM to 3:00 PM in the employee's local time zone.
+
+Employees living more than 35 miles from an office hub are designated fully remote and attend one company-sponsored in-person team offsite per quarter.
+
+## 5. Home Office Stipend & International Remote Work
+
+- Equipment stipend: Eligible employees receive a one-time $1,000 home office setup stipend upon hire and an additional $50 per month internet reimbursement.
+- Temporary international remote work ("Work from Anywhere"): Employees in good standing may work remotely from an approved international country for up to 30 calendar days per calendar year. Requests must be submitted to People Operations and Security at least 3 weeks in advance for tax, export-control, and VPN compliance review.
+- Security requirement: Working from public Wi-Fi requires the corporate VPN to remain enabled at all times, and screen privacy filters must be used in shared workspaces.

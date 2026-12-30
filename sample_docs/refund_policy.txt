@@ -1,0 +1,49 @@
+# Acme Cloud Services — Refund & Billing Policy
+
+Effective Date: January 1, 2026
+Document Owner: Finance & Billing Operations
+Version: 3.2
+
+## 1. Standard 30-Day Refund Window
+
+Customers who subscribe directly to Acme Cloud Services monthly or annual self-serve plans may request a full refund within 30 calendar days of the initial purchase date. No restocking or cancellation fee applies during this initial 30-day window.
+
+For annual subscriptions canceled between day 31 and day 90, Acme Cloud offers a prorated refund for the remaining full unused months, minus a 10% early-termination administrative fee. After day 90, annual subscriptions are non-refundable but remain active through the end of the prepaid billing period.
+
+Monthly subscription renewals are non-refundable once the renewal invoice has been processed. Customers should downgrade or cancel at least 24 hours before the next billing cycle timestamp shown in the Billing Console.
+
+## 2. Non-Refundable Exceptions
+
+The following charges are strictly excluded from the standard refund policy:
+
+- Domain name registrations, transfers, and annual renewals once submitted to the registrar.
+- Custom professional services, migration engagements, and dedicated solutions engineering hours that have already been delivered or scheduled within 48 hours.
+- Third-party marketplace add-ons billed on behalf of external software vendors.
+- Usage-based overage charges for API calls, egress bandwidth, or GPU compute already consumed.
+- Accounts terminated due to violation of the Acceptable Use Policy or verified payment fraud.
+
+Enterprise Master Services Agreements (MSAs) with custom billing schedules supersede this self-serve policy where explicitly stated in writing.
+
+## 3. Refund Request Process & Approval Matrix
+
+To initiate a refund, the account administrator must submit a billing ticket at billing@acmecloud.example or through the Billing Console under "Invoices -> Request Refund". Include the invoice number, workspace ID, and reason for cancellation.
+
+Approval thresholds are enforced as follows:
+
+- Refunds up to $500: Approved automatically by Tier 1 Billing Support.
+- Refunds from $501 to $5,000: Require Finance Operations Manager approval.
+- Refunds above $5,000: Require VP of Finance and Legal sign-off.
+
+## 4. Processing SLAs & Payment Methods
+
+Once a refund request is approved, Billing Operations initiates the refund within 2 business days. Funds are returned exclusively to the original payment method used for the transaction.
+
+- Credit and debit cards: 5 to 7 business days after initiation to appear on the cardholder statement.
+- ACH and SEPA bank transfers: 7 to 10 business days.
+- Wire transfers: 10 to 15 business days; international correspondent bank fees are non-refundable.
+
+If a refund has not posted after 10 business days for card payments, customers should request an Acquirer Reference Number (ARN) from Billing Support to trace the credit with their issuing bank.
+
+## 5. Chargebacks & Billing Disputes
+
+Customers are encouraged to contact Billing Support before initiating a bank chargeback. If a formal chargeback is opened while a refund request is in progress, the automated refund workflow is paused immediately to prevent duplicate credits until the card network dispute resolves (typically 30 to 60 days).

@@ -1,0 +1,58 @@
+services:
+  opensearch:
+    image: opensearchproject/opensearch:2.18.0
+    container_name: gdrive-rag-opensearch
+    environment:
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - DISABLE_SECURITY_PLUGIN=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 25s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gdrive-rag-api
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - VECTOR_STORE=opensearch
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USE_SSL=false
+      - OPENSEARCH_VERIFY_CERTS=false
+      - STORAGE_DIR=/app/storage
+      - RAW_DOCS_DIR=/app/storage/raw_docs
+      - STATE_DB_PATH=/app/storage/sync_state.db
+      - FAISS_DIR=/app/storage/faiss
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./storage:/app/storage
+      - ./credentials:/app/credentials:ro
+    restart: unless-stopped
+
+volumes:
+  opensearch-data:
