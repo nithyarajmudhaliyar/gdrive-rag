@@ -88,6 +88,7 @@ docker compose up --build
 ```
 
 This runs:
+
 - `opensearch` (single-node OpenSearch 2.18.0, security disabled for local dev, persisted `opensearch-data` volume) on port `9200`.
 - `api` (FastAPI with `VECTOR_STORE=opensearch`, `OPENSEARCH_HOST=opensearch`, `OPENSEARCH_URL=` cleared) on port `8000`, mounting `./storage`, `./credentials` (read-write for OAuth token refresh persistence), and a named `hf-cache` volume for Hugging Face model weights.
 
@@ -101,63 +102,63 @@ Open **[http://localhost:8000/ui](http://localhost:8000/ui)** (visiting `GET /` 
 
 ## Environment Configuration (`.env`)
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `APP_NAME` | `Google Drive RAG Engine` | FastAPI title |
-| `APP_ENV` | `development` | Runtime environment label |
-| `LOG_LEVEL` | `INFO` | Python logging level |
-| `CORS_ORIGINS` | `["*"]` | Allowed CORS origins (JSON list or comma-separated) |
-| `WARMUP_ON_STARTUP` | `true` | Ensure vector store index on startup |
-| `PRELOAD_EMBEDDER_ON_STARTUP` | `false` | Eagerly load Hugging Face model during lifespan startup |
-| `STORAGE_DIR` | `storage` | Base directory for local artifacts |
-| `RAW_DOCS_DIR` | `storage/raw_docs` | Local raw-file mirror (`{doc_id}_{sanitized_name}`) |
-| `STATE_DB_PATH` | `storage/sync_state.db` | SQLite incremental sync state & job history DB |
-| `FAISS_DIR` | `storage/faiss` | Persisted `index.faiss` and `metadata.json` directory |
-| `GDRIVE_AUTH_MODE` | `service_account` | `service_account` or `oauth` |
-| `GDRIVE_FOLDER_ID` | `""` | Root Google Drive folder ID to sync |
-| `GDRIVE_SERVICE_ACCOUNT_FILE` | `credentials/service_account.json` | Path to Service Account JSON key |
-| `GDRIVE_OAUTH_CLIENT_SECRETS_FILE` | `credentials/oauth_client_secret.json` | Path to OAuth Desktop client JSON |
-| `GDRIVE_OAUTH_TOKEN_FILE` | `credentials/oauth_token.json` | Path where OAuth token JSON is persisted |
-| `GDRIVE_INCLUDE_SUBFOLDERS` | `true` | Recursively traverse subfolders inside `GDRIVE_FOLDER_ID` |
-| `GDRIVE_PAGE_SIZE` | `100` | Drive API `pageSize` per listing request |
-| `CHUNK_SIZE` | `800` | Target chunk size in characters |
-| `CHUNK_OVERLAP` | `120` | Word-aligned overlap between adjacent chunks |
-| `MAX_FILE_SIZE_MB` | `50` | Maximum downloadable file size |
-| `HEADER_FOOTER_MIN_PAGES` | `3` | Minimum pages before running header/footer stripping |
-| `HEADER_FOOTER_REPEAT_RATIO` | `0.6` | Fraction of pages an edge line must repeat on to strip |
-| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | SentenceTransformer model ID |
-| `EMBEDDING_DIM` | `384` | Vector dimensionality |
-| `EMBEDDING_BATCH_SIZE` | `32` | Batch size for document embedding |
-| `EMBEDDING_QUERY_INSTRUCTION` | `Represent this sentence for searching relevant passages: ` | BGE retrieval query prefix |
-| `QUERY_EMBEDDING_CACHE_SIZE` | `512` | Max cached query embeddings (LRU) |
-| `VECTOR_STORE` | `faiss` | `faiss` (local fallback) or `opensearch` (Docker default) |
-| `OPENSEARCH_URL` | `None` | Optional full URL override (e.g. `http://opensearch:9200`) |
-| `OPENSEARCH_HOST` | `localhost` | OpenSearch hostname |
-| `OPENSEARCH_PORT` | `9200` | OpenSearch port |
-| `OPENSEARCH_USE_SSL` | `false` | Enable TLS for OpenSearch |
-| `OPENSEARCH_VERIFY_CERTS` | `false` | Verify OpenSearch TLS certificates |
-| `OPENSEARCH_USERNAME` | `""` | Optional OpenSearch basic auth username |
-| `OPENSEARCH_PASSWORD` | `""` | Optional OpenSearch basic auth password |
-| `OPENSEARCH_INDEX_NAME` | `gdrive_rag_chunks` | OpenSearch index name |
-| `OPENSEARCH_TIMEOUT` | `30` | OpenSearch client request timeout (seconds) |
-| `RETRIEVAL_TOP_K` | `5` | Default top-k chunks returned by hybrid search |
-| `RETRIEVAL_CANDIDATE_K` | `24` | Per-branch candidate depth before RRF fusion |
-| `RRF_K` | `60` | Reciprocal Rank Fusion smoothing constant |
-| `SIMILARITY_THRESHOLD` | `0.42` | Refusal gate minimum best dense cosine similarity |
-| `MAX_CONTEXT_CHARS` | `12000` | Prompt context character budget |
-| `ANSWER_CACHE_MAX_SIZE` | `256` | Max cached answers (LRU) |
-| `ANSWER_CACHE_TTL_SECONDS` | `3600` | Answer cache TTL in seconds |
-| `SYNC_MAX_CONCURRENCY` | `4` | Max concurrent file downloads/parses (`asyncio.Semaphore`) |
-| `SYNC_BULK_BATCH_SIZE` | `100` | Chunks per bulk vector store upsert batch |
-| `LLM_PROVIDER` | `gemini` | `gemini`, `openai`, or `stub` |
-| `GEMINI_API_KEY` | `""` | Google Gemini API key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model ID |
-| `OPENAI_API_KEY` | `""` | Optional OpenAI API key |
-| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model ID |
-| `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
-| `LLM_MAX_RETRIES` | `3` | Retry count on HTTP 429/503 |
-| `LLM_RETRY_BASE_DELAY` | `1.0` | Exponential backoff base delay (seconds) |
-| `LLM_TIMEOUT_SECONDS` | `30` | LLM request timeout (seconds) |
+| Variable                           | Default                                                     | Description                                                |
+| ---------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `APP_NAME`                         | `Google Drive RAG Engine`                                   | FastAPI title                                              |
+| `APP_ENV`                          | `development`                                               | Runtime environment label                                  |
+| `LOG_LEVEL`                        | `INFO`                                                      | Python logging level                                       |
+| `CORS_ORIGINS`                     | `["*"]`                                                     | Allowed CORS origins (JSON list or comma-separated)        |
+| `WARMUP_ON_STARTUP`                | `true`                                                      | Ensure vector store index on startup                       |
+| `PRELOAD_EMBEDDER_ON_STARTUP`      | `false`                                                     | Eagerly load Hugging Face model during lifespan startup    |
+| `STORAGE_DIR`                      | `storage`                                                   | Base directory for local artifacts                         |
+| `RAW_DOCS_DIR`                     | `storage/raw_docs`                                          | Local raw-file mirror (`{doc_id}_{sanitized_name}`)        |
+| `STATE_DB_PATH`                    | `storage/sync_state.db`                                     | SQLite incremental sync state & job history DB             |
+| `FAISS_DIR`                        | `storage/faiss`                                             | Persisted `index.faiss` and `metadata.json` directory      |
+| `GDRIVE_AUTH_MODE`                 | `service_account`                                           | `service_account` or `oauth`                               |
+| `GDRIVE_FOLDER_ID`                 | `""`                                                        | Root Google Drive folder ID to sync                        |
+| `GDRIVE_SERVICE_ACCOUNT_FILE`      | `credentials/service_account.json`                          | Path to Service Account JSON key                           |
+| `GDRIVE_OAUTH_CLIENT_SECRETS_FILE` | `credentials/oauth_client_secret.json`                      | Path to OAuth Desktop client JSON                          |
+| `GDRIVE_OAUTH_TOKEN_FILE`          | `credentials/oauth_token.json`                              | Path where OAuth token JSON is persisted                   |
+| `GDRIVE_INCLUDE_SUBFOLDERS`        | `true`                                                      | Recursively traverse subfolders inside `GDRIVE_FOLDER_ID`  |
+| `GDRIVE_PAGE_SIZE`                 | `100`                                                       | Drive API `pageSize` per listing request                   |
+| `CHUNK_SIZE`                       | `800`                                                       | Target chunk size in characters                            |
+| `CHUNK_OVERLAP`                    | `120`                                                       | Word-aligned overlap between adjacent chunks               |
+| `MAX_FILE_SIZE_MB`                 | `50`                                                        | Maximum downloadable file size                             |
+| `HEADER_FOOTER_MIN_PAGES`          | `3`                                                         | Minimum pages before running header/footer stripping       |
+| `HEADER_FOOTER_REPEAT_RATIO`       | `0.6`                                                       | Fraction of pages an edge line must repeat on to strip     |
+| `EMBEDDING_MODEL`                  | `BAAI/bge-small-en-v1.5`                                    | SentenceTransformer model ID                               |
+| `EMBEDDING_DIM`                    | `384`                                                       | Vector dimensionality                                      |
+| `EMBEDDING_BATCH_SIZE`             | `32`                                                        | Batch size for document embedding                          |
+| `EMBEDDING_QUERY_INSTRUCTION`      | `Represent this sentence for searching relevant passages: ` | BGE retrieval query prefix                                 |
+| `QUERY_EMBEDDING_CACHE_SIZE`       | `512`                                                       | Max cached query embeddings (LRU)                          |
+| `VECTOR_STORE`                     | `faiss`                                                     | `faiss` (local fallback) or `opensearch` (Docker default)  |
+| `OPENSEARCH_URL`                   | `None`                                                      | Optional full URL override (e.g. `http://opensearch:9200`) |
+| `OPENSEARCH_HOST`                  | `localhost`                                                 | OpenSearch hostname                                        |
+| `OPENSEARCH_PORT`                  | `9200`                                                      | OpenSearch port                                            |
+| `OPENSEARCH_USE_SSL`               | `false`                                                     | Enable TLS for OpenSearch                                  |
+| `OPENSEARCH_VERIFY_CERTS`          | `false`                                                     | Verify OpenSearch TLS certificates                         |
+| `OPENSEARCH_USERNAME`              | `""`                                                        | Optional OpenSearch basic auth username                    |
+| `OPENSEARCH_PASSWORD`              | `""`                                                        | Optional OpenSearch basic auth password                    |
+| `OPENSEARCH_INDEX_NAME`            | `gdrive_rag_chunks`                                         | OpenSearch index name                                      |
+| `OPENSEARCH_TIMEOUT`               | `30`                                                        | OpenSearch client request timeout (seconds)                |
+| `RETRIEVAL_TOP_K`                  | `5`                                                         | Default top-k chunks returned by hybrid search             |
+| `RETRIEVAL_CANDIDATE_K`            | `24`                                                        | Per-branch candidate depth before RRF fusion               |
+| `RRF_K`                            | `60`                                                        | Reciprocal Rank Fusion smoothing constant                  |
+| `SIMILARITY_THRESHOLD`             | `0.42`                                                      | Refusal gate minimum best dense cosine similarity          |
+| `MAX_CONTEXT_CHARS`                | `12000`                                                     | Prompt context character budget                            |
+| `ANSWER_CACHE_MAX_SIZE`            | `256`                                                       | Max cached answers (LRU)                                   |
+| `ANSWER_CACHE_TTL_SECONDS`         | `3600`                                                      | Answer cache TTL in seconds                                |
+| `SYNC_MAX_CONCURRENCY`             | `4`                                                         | Max concurrent file downloads/parses (`asyncio.Semaphore`) |
+| `SYNC_BULK_BATCH_SIZE`             | `100`                                                       | Chunks per bulk vector store upsert batch                  |
+| `LLM_PROVIDER`                     | `gemini`                                                    | `gemini`, `openai`, or `stub`                              |
+| `GEMINI_API_KEY`                   | `""`                                                        | Google Gemini API key                                      |
+| `GEMINI_MODEL`                     | `gemini-2.5-flash`                                          | Gemini model ID                                            |
+| `OPENAI_API_KEY`                   | `""`                                                        | Optional OpenAI API key                                    |
+| `OPENAI_MODEL`                     | `gpt-4o-mini`                                               | OpenAI model ID                                            |
+| `LLM_TEMPERATURE`                  | `0.0`                                                       | Sampling temperature                                       |
+| `LLM_MAX_RETRIES`                  | `3`                                                         | Retry count on HTTP 429/503                                |
+| `LLM_RETRY_BASE_DELAY`             | `1.0`                                                       | Exponential backoff base delay (seconds)                   |
+| `LLM_TIMEOUT_SECONDS`              | `30`                                                        | LLM request timeout (seconds)                              |
 
 ## API Examples
 
@@ -185,6 +186,7 @@ curl -X POST http://localhost:8000/sync-drive \
 ```
 
 HTTP `202 Accepted`:
+
 ```json
 {
   "job_id": "8a4f2c1b9e034d2aa9e5b731d7b112c0",
@@ -202,6 +204,7 @@ curl -X POST http://localhost:8000/sync-drive \
 ```
 
 HTTP `200 OK`:
+
 ```json
 {
   "job_id": "9f10b7d1a2c34e5fb8c1d2e3f4a5b6c7",
@@ -392,3 +395,7 @@ curl -X POST http://localhost:8000/ask \
 ```
 
 All tests run fully offline using mocked Drive APIs, mocked OpenSearch queries, real PDF/DOCX/TXT fixtures, persistent FAISS + BM25 search, and `StubLLMProvider`.
+
+## Demo Video Link
+
+[Link](https://drive.google.com/file/d/1Pwx-p6nKVlmXacSaWCyncADgD9b-qG_i/view?usp=sharing)
