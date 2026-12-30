@@ -363,33 +363,12 @@ class RAGPipeline:
                 )
                 ready_docs = [doc for doc in processed_results if doc is not None]
 
-                # Remove old chunks for updated documents before upserting replacements.
-                upsert_queue: list[_ProcessedDocument] = []
-                for doc in ready_docs:
-                    if doc.is_update:
-                        try:
-                            await asyncio.to_thread(
-                                self.vector_store.delete_by_doc_id,
-                                doc.drive_file.doc_id,
-                            )
-                        except Exception as exc:
-                            failed_count += 1
-                            errors.append(
-                                {
-                                    "doc_id": doc.drive_file.doc_id,
-                                    "file_name": doc.drive_file.file_name,
-                                    "stage": "delete_old_chunks",
-                                    "error": str(exc),
-                                }
-                            )
-                            continue
-                    upsert_queue.append(doc)
-
-                # Bulk-upsert all new chunks in bounded batches.
+                # Bulk-upsert all new chunks BEFORE deleting stale chunks for updated docs
+                # so transient upsert failures never cause data loss on existing indexed docs.
                 batch_size = self.settings.sync_bulk_batch_size
                 all_chunks: list[Chunk] = []
                 all_vectors: list[np.ndarray] = []
-                for doc in upsert_queue:
+                for doc in ready_docs:
                     if doc.chunks:
                         all_chunks.extend(doc.chunks)
                         all_vectors.append(doc.embeddings)
@@ -402,33 +381,71 @@ class RAGPipeline:
                         batch_chunks = all_chunks[start:end]
                         batch_embs = combined_matrix[start:end]
                         try:
-                            indexed = await asyncio.to_thread(
+                            bulk_result = await asyncio.to_thread(
                                 self.vector_store.upsert_chunks,
                                 batch_chunks,
                                 batch_embs,
                             )
-                            chunks_indexed += indexed
+                            chunks_indexed += bulk_result.indexed_count
+                            for d_id, err_msg in sorted(bulk_result.failed_doc_errors.items()):
+                                if d_id not in failed_doc_ids:
+                                    failed_doc_ids.add(d_id)
+                                    failed_count += 1
+                                    doc_name = (
+                                        remote_by_id[d_id].file_name
+                                        if d_id in remote_by_id
+                                        else d_id
+                                    )
+                                    errors.append(
+                                        {
+                                            "doc_id": d_id,
+                                            "file_name": doc_name,
+                                            "stage": "bulk_upsert",
+                                            "error": err_msg,
+                                        }
+                                    )
                         except Exception as exc:
                             batch_doc_ids = {chunk.doc_id for chunk in batch_chunks}
-                            failed_doc_ids.update(batch_doc_ids)
                             logger.exception("Bulk upsert batch failed for docs %s", batch_doc_ids)
                             for d_id in sorted(batch_doc_ids):
-                                failed_count += 1
-                                errors.append(
-                                    {
-                                        "doc_id": d_id,
-                                        "file_name": remote_by_id[d_id].file_name,
-                                        "stage": "bulk_upsert",
-                                        "error": str(exc),
-                                    }
-                                )
+                                if d_id not in failed_doc_ids:
+                                    failed_doc_ids.add(d_id)
+                                    failed_count += 1
+                                    errors.append(
+                                        {
+                                            "doc_id": d_id,
+                                            "file_name": remote_by_id[d_id].file_name,
+                                            "stage": "bulk_upsert",
+                                            "error": str(exc),
+                                        }
+                                    )
 
-                # Persist SQLite document state only for docs whose index writes succeeded.
+                # For updated docs whose upsert succeeded, prune only stale chunks not in the
+                # newly indexed ID set, then persist SQLite document state.
                 synced_at = utc_now_iso()
-                for doc in upsert_queue:
+                for doc in ready_docs:
                     df = doc.drive_file
                     if df.doc_id in failed_doc_ids:
                         continue
+                    if doc.is_update:
+                        keep_ids = [chunk.chunk_id for chunk in doc.chunks]
+                        try:
+                            await asyncio.to_thread(
+                                self.vector_store.delete_stale_chunks,
+                                df.doc_id,
+                                keep_ids,
+                            )
+                        except Exception as exc:
+                            failed_count += 1
+                            errors.append(
+                                {
+                                    "doc_id": df.doc_id,
+                                    "file_name": df.file_name,
+                                    "stage": "delete_stale_chunks",
+                                    "error": str(exc),
+                                }
+                            )
+                            continue
                     self.state_store.upsert_document(
                         DocumentRecord(
                             doc_id=df.doc_id,
@@ -470,6 +487,8 @@ class RAGPipeline:
                         )
 
                 mutated = (added_count + updated_count + deleted_count) > 0
+                if mutated or chunks_indexed > 0:
+                    await asyncio.to_thread(self.vector_store.refresh)
                 if mutated:
                     sync_version_after = self.state_store.increment_sync_version()
                     self.answer_cache.set_version(sync_version_after)

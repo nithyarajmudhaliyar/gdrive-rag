@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence, runtime_checkable
 
 import numpy as np
@@ -88,6 +88,14 @@ def reciprocal_rank_fusion(
     return sorted(fused.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
+@dataclass(frozen=True, slots=True)
+class BulkUpsertResult:
+    """Per-document summary returned by bulk chunk upserts."""
+
+    indexed_count: int
+    failed_doc_errors: dict[str, str] = field(default_factory=dict)
+
+
 @runtime_checkable
 class BaseVectorStore(Protocol):
     """Protocol implemented by OpenSearch and FAISS hybrid vector stores."""
@@ -96,12 +104,20 @@ class BaseVectorStore(Protocol):
         """Create or load the underlying index if needed."""
         ...
 
-    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> int:
+    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> BulkUpsertResult:
         """Bulk-upsert chunk metadata and L2-normalized embedding vectors."""
         ...
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """Remove all indexed chunks associated with doc_id."""
+        ...
+
+    def delete_stale_chunks(self, doc_id: str, keep_chunk_ids: Sequence[str]) -> int:
+        """Remove chunks for doc_id whose chunk_id is not in keep_chunk_ids."""
+        ...
+
+    def refresh(self) -> None:
+        """Flush buffered writes so changes are immediately searchable."""
         ...
 
     def hybrid_search(

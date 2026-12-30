@@ -8,7 +8,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import faiss
 import numpy as np
@@ -16,7 +16,12 @@ from rank_bm25 import BM25Okapi
 
 from app.embedding.sentence_transformer import l2_normalize
 from app.processing.chunker import Chunk
-from app.search.base import MetadataFilter, SearchHit, reciprocal_rank_fusion
+from app.search.base import (
+    BulkUpsertResult,
+    MetadataFilter,
+    SearchHit,
+    reciprocal_rank_fusion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,10 +151,10 @@ class FaissVectorStore:
             self._bm25_dirty = False
         return self._bm25
 
-    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> int:
+    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> BulkUpsertResult:
         """Idempotently upsert chunks and L2-normalized vectors and persist to disk."""
         if not chunks:
-            return 0
+            return BulkUpsertResult(indexed_count=0)
         matrix = l2_normalize(np.asarray(embeddings, dtype=np.float32))
         if matrix.ndim != 2 or matrix.shape != (len(chunks), self.dimension):
             raise ValueError(
@@ -185,7 +190,7 @@ class FaissVectorStore:
 
             self._bm25_dirty = True
             self._persist_locked()
-            return len(final_chunks)
+            return BulkUpsertResult(indexed_count=len(final_chunks))
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """Delete all chunks for doc_id, rebuild the FAISS index, and persist."""
@@ -200,6 +205,27 @@ class FaissVectorStore:
                 self._rebuild_with_positions_locked(keep_positions)
                 self._persist_locked()
             return deleted
+
+    def delete_stale_chunks(self, doc_id: str, keep_chunk_ids: Sequence[str]) -> int:
+        """Delete chunks for doc_id whose chunk_id is not in keep_chunk_ids."""
+        keep_set = set(keep_chunk_ids)
+        if not keep_set:
+            return self.delete_by_doc_id(doc_id)
+        with self._lock:
+            keep_positions = [
+                idx
+                for idx, rec in enumerate(self._records)
+                if rec.get("doc_id") != doc_id or rec.get("chunk_id") in keep_set
+            ]
+            deleted = len(self._records) - len(keep_positions)
+            if deleted > 0:
+                self._rebuild_with_positions_locked(keep_positions)
+                self._persist_locked()
+            return deleted
+
+    def refresh(self) -> None:
+        """No-op for FAISS because writes persist synchronously."""
+        return
 
     def hybrid_search(
         self,

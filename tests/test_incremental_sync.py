@@ -18,6 +18,7 @@ from app.connectors.base import DRIVE_FOLDER_MIME, GOOGLE_DOC_MIME, TEXT_PLAIN_M
 from app.connectors.gdrive import GoogleDriveConnector
 from app.connectors.state_store import SyncStateStore
 from app.embedding.sentence_transformer import l2_normalize
+from app.search.base import BulkUpsertResult
 from app.search.faiss_store import FaissVectorStore
 from app.search.llm import StubLLMProvider
 from app.search.rag_pipeline import RAGPipeline
@@ -364,3 +365,113 @@ def test_gdrive_connector_list_pagination_and_subfolders() -> None:
     assert [f.doc_id for f in discovered] == ["f1", "f2", "f3"]
     assert all("trashed = false" in call["q"] for call in recorded_queries)
     assert all(call["supportsAllDrives"] is True for call in recorded_queries)
+
+
+def test_upsert_before_stale_delete_and_partial_bulk_failure_isolation(tmp_path: Path) -> None:
+    events: list[str] = []
+
+    class _SpyVectorStore:
+        def __init__(self) -> None:
+            self.fail_doc_ids: set[str] = set()
+
+        def ensure_index(self) -> None:
+            return
+
+        def upsert_chunks(self, chunks: list[Any], _embeddings: np.ndarray) -> BulkUpsertResult:
+            doc_ids = sorted({c.doc_id for c in chunks})
+            events.append(f"upsert:{','.join(doc_ids)}")
+            errors = {d: "simulated bulk failure" for d in doc_ids if d in self.fail_doc_ids}
+            ok = sum(1 for c in chunks if c.doc_id not in self.fail_doc_ids)
+            return BulkUpsertResult(indexed_count=ok, failed_doc_errors=errors)
+
+        def delete_by_doc_id(self, doc_id: str) -> int:
+            events.append(f"delete_doc:{doc_id}")
+            return 1
+
+        def delete_stale_chunks(self, doc_id: str, keep_chunk_ids: list[str]) -> int:
+            events.append(f"delete_stale:{doc_id}:{len(keep_chunk_ids)}")
+            return 0
+
+        def refresh(self) -> None:
+            events.append("refresh")
+
+        def hybrid_search(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        def count(self) -> int:
+            return 0
+
+        def health_check(self) -> dict[str, Any]:
+            return {"status": "green"}
+
+    connector = FakeDriveConnector()
+    connector.set_file("d1", "doc1.txt", b"initial content one", modified_time="2026-01-01T00:00:00Z", md5_checksum="m1")
+    connector.set_file("d2", "doc2.txt", b"initial content two", modified_time="2026-01-01T00:00:00Z", md5_checksum="n1")
+
+    settings = Settings(
+        storage_dir=tmp_path / "storage",
+        raw_docs_dir=tmp_path / "storage" / "raw_docs",
+        state_db_path=tmp_path / "storage" / "sync_state.db",
+        faiss_dir=tmp_path / "storage" / "faiss",
+        gdrive_folder_id="root-folder",
+        embedding_dim=DIM,
+        warmup_on_startup=False,
+    )
+    settings.ensure_directories()
+    spy_store = _SpyVectorStore()
+    pipeline = RAGPipeline(
+        settings=settings,
+        connector=connector,
+        state_store=SyncStateStore(settings.state_db_path),
+        embedder=DeterministicHashEmbedder(),
+        vector_store=spy_store,
+        llm=StubLLMProvider(),
+    )
+    try:
+        # Initial add sync.
+        j1 = pipeline.state_store.create_job(folder_id="root-folder")
+        r1 = asyncio.run(pipeline.run_sync_job(job_id=j1.job_id, folder_id="root-folder"))
+        assert r1.added_count == 2
+        assert events[-1] == "refresh"
+        events.clear()
+
+        # Modify both d1 and d2; fail only d2 in bulk upsert.
+        connector.set_file("d1", "doc1.txt", b"updated content one", modified_time="2026-01-02T00:00:00Z", md5_checksum="m2")
+        connector.set_file("d2", "doc2.txt", b"updated content two", modified_time="2026-01-02T00:00:00Z", md5_checksum="n2")
+        spy_store.fail_doc_ids.add("d2")
+
+        j2 = pipeline.state_store.create_job(folder_id="root-folder")
+        r2 = asyncio.run(pipeline.run_sync_job(job_id=j2.job_id, folder_id="root-folder"))
+        assert r2.updated_count == 1
+        assert r2.failed_count == 1
+        assert [e["doc_id"] for e in r2.errors] == ["d2"]
+
+        # d1 upserts BEFORE stale delete; d2 never gets stale-deleted; refresh called once at end.
+        assert events == ["upsert:d1,d2", "delete_stale:d1:1", "refresh"]
+        assert pipeline.state_store.get_document("d1").md5_checksum == "m2"
+        assert pipeline.state_store.get_document("d2").md5_checksum == "n1"
+    finally:
+        pipeline.state_store.close()
+
+
+def test_oauth_token_persist_readonly_oserror_warns_gracefully(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: Any,
+) -> None:
+    connector = GoogleDriveConnector(
+        auth_mode="oauth",
+        oauth_token_file=str(tmp_path / "ro_creds" / "oauth_token.json"),
+    )
+
+    class _FakeCreds:
+        def to_json(self) -> str:
+            return '{"token": "refreshed"}'
+
+    def _raise_ro(_self: Path, *_args: Any, **_kwargs: Any) -> None:
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(Path, "write_text", _raise_ro)
+    with caplog.at_level("WARNING"):
+        connector._persist_oauth_token(_FakeCreds())
+    assert any("Could not persist refreshed OAuth token" in rec.message for rec in caplog.records)

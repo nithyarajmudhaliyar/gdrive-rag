@@ -10,6 +10,8 @@ __pycache__/
 # Secrets & Google Drive credentials
 .env
 credentials/
+credentials.json
+token.json
 oauth_client_secret.json
 oauth_token.json
 service_account.json

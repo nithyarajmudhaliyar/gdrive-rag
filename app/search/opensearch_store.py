@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
+from app.embedding.sentence_transformer import l2_normalize
 from app.processing.chunker import Chunk
-from app.search.base import MetadataFilter, SearchHit, reciprocal_rank_fusion
+from app.search.base import (
+    BulkUpsertResult,
+    MetadataFilter,
+    SearchHit,
+    reciprocal_rank_fusion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +22,26 @@ logger = logging.getLogger(__name__)
 def opensearch_cosine_score_to_similarity(raw_score: float) -> float:
     """Convert OpenSearch Lucene cosinesimil score (1 + cos) / 2 back to cosine [-1, 1]."""
     return max(-1.0, min(1.0, (2.0 * float(raw_score)) - 1.0))
+
+
+def _sanitize_modified_time(value: Any) -> str | None:
+    """Coerce blank modified_time values to None so OpenSearch date parsing never fails."""
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned if cleaned else None
+
+
+def _format_bulk_error(error_detail: Any) -> str:
+    """Render an OpenSearch bulk error payload into a concise human-readable string."""
+    if isinstance(error_detail, dict):
+        err_type = error_detail.get("type")
+        reason = error_detail.get("reason")
+        if err_type and reason:
+            return f"{err_type}: {reason}"
+        if reason:
+            return str(reason)
+    return str(error_detail)
 
 
 class OpenSearchVectorStore:
@@ -84,7 +110,12 @@ class OpenSearchVectorStore:
                 "properties": {
                     "chunk_id": {"type": "keyword"},
                     "doc_id": {"type": "keyword"},
-                    "file_name": {"type": "keyword"},
+                    "file_name": {
+                        "type": "keyword",
+                        "fields": {
+                            "text": {"type": "text", "analyzer": "english"},
+                        },
+                    },
                     "source": {"type": "keyword"},
                     "mime_type": {"type": "keyword"},
                     "modified_time": {
@@ -129,9 +160,16 @@ class OpenSearchVectorStore:
         candidate_k: int,
         filters: MetadataFilter | None = None,
     ) -> dict[str, Any]:
-        """Build a filtered BM25 lexical search DSL query."""
+        """Build a filtered BM25 lexical search DSL query matching text and filename."""
         bool_clause: dict[str, Any] = {
-            "must": [{"match": {"chunk_text": {"query": query_text}}}],
+            "must": [
+                {
+                    "multi_match": {
+                        "query": query_text,
+                        "fields": ["chunk_text^1", "file_name.text^0.5"],
+                    }
+                }
+            ],
         }
         filter_clauses = self.build_filter_clauses(filters)
         if filter_clauses:
@@ -170,11 +208,11 @@ class OpenSearchVectorStore:
             client.indices.create(index=self.index_name, body=self.build_index_body())
             logger.info("Created OpenSearch index %s (dim=%d)", self.index_name, self.dimension)
 
-    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> int:
-        """Bulk-upsert chunk documents and embeddings into OpenSearch."""
+    def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> BulkUpsertResult:
+        """Bulk-upsert chunks without per-batch refresh and return per-doc error details."""
         if not chunks:
-            return 0
-        matrix = np.asarray(embeddings, dtype=np.float32)
+            return BulkUpsertResult(indexed_count=0)
+        matrix = l2_normalize(np.asarray(embeddings, dtype=np.float32))
         if matrix.ndim != 2 or matrix.shape != (len(chunks), self.dimension):
             raise ValueError(
                 f"Expected embeddings shape ({len(chunks)}, {self.dimension}), got {matrix.shape}"
@@ -184,9 +222,12 @@ class OpenSearchVectorStore:
 
         client = self._get_client()
         actions = []
+        id_to_doc_id: dict[str, str] = {}
         for chunk, vec in zip(chunks, matrix):
             doc = chunk.to_metadata()
+            doc["modified_time"] = _sanitize_modified_time(doc.get("modified_time"))
             doc["embedding"] = vec.tolist()
+            id_to_doc_id[chunk.chunk_id] = chunk.doc_id
             actions.append(
                 {
                     "_op_type": "index",
@@ -199,12 +240,43 @@ class OpenSearchVectorStore:
         success_count, errors = helpers.bulk(
             client,
             actions,
-            refresh=True,
+            refresh=False,
             raise_on_error=False,
+            stats_only=False,
         )
-        if errors:
-            raise RuntimeError(f"OpenSearch bulk upsert reported errors: {errors[:3]}")
-        return int(success_count)
+
+        failed_doc_errors: dict[str, str] = {}
+        for err_item in errors or []:
+            if isinstance(err_item, dict) and err_item:
+                action_info = next(iter(err_item.values()))
+                if isinstance(action_info, dict):
+                    item_id = str(action_info.get("_id", ""))
+                    doc_id = id_to_doc_id.get(item_id, item_id)
+                    reason = _format_bulk_error(action_info.get("error", action_info))
+                else:
+                    doc_id = "unknown"
+                    reason = str(action_info)
+            else:
+                doc_id = "unknown"
+                reason = str(err_item)
+            if doc_id not in failed_doc_errors:
+                failed_doc_errors[doc_id] = reason
+            logger.error("OpenSearch bulk item failed (doc_id=%s): %s", doc_id, reason)
+
+        return BulkUpsertResult(
+            indexed_count=int(success_count),
+            failed_doc_errors=failed_doc_errors,
+        )
+
+    def _warn_on_conflicts(self, operation: str, doc_id: str, response: dict[str, Any]) -> None:
+        conflicts = int(response.get("version_conflicts", 0) or 0)
+        if conflicts > 0:
+            logger.warning(
+                "OpenSearch %s for doc_id=%s reported %d version conflict(s)",
+                operation,
+                doc_id,
+                conflicts,
+            )
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """Delete all OpenSearch chunk documents matching doc_id."""
@@ -212,10 +284,74 @@ class OpenSearchVectorStore:
         response = client.delete_by_query(
             index=self.index_name,
             body={"query": {"term": {"doc_id": doc_id}}},
-            refresh=True,
+            refresh=False,
             conflicts="proceed",
         )
+        self._warn_on_conflicts("delete_by_doc_id", doc_id, response)
         return int(response.get("deleted", 0))
+
+    def delete_stale_chunks(self, doc_id: str, keep_chunk_ids: Sequence[str]) -> int:
+        """Delete only stale chunks for doc_id not present in keep_chunk_ids."""
+        if not keep_chunk_ids:
+            return self.delete_by_doc_id(doc_id)
+        client = self._get_client()
+        body = {
+            "query": {
+                "bool": {
+                    "must": [{"term": {"doc_id": doc_id}}],
+                    "must_not": [{"ids": {"values": list(keep_chunk_ids)}}],
+                }
+            }
+        }
+        response = client.delete_by_query(
+            index=self.index_name,
+            body=body,
+            refresh=False,
+            conflicts="proceed",
+        )
+        self._warn_on_conflicts("delete_stale_chunks", doc_id, response)
+        return int(response.get("deleted", 0))
+
+    def refresh(self) -> None:
+        """Refresh the OpenSearch index once so pending writes become searchable."""
+        client = self._get_client()
+        if client.indices.exists(index=self.index_name):
+            client.indices.refresh(index=self.index_name)
+
+    def _compute_missing_dense_scores(
+        self,
+        missing_ids: list[str],
+        q_norm: np.ndarray,
+    ) -> dict[str, float]:
+        """Batch-fetch stored embeddings via mget for BM25-only hits and compute cosine."""
+        if not missing_ids:
+            return {}
+        client = self._get_client()
+        try:
+            response = client.mget(
+                index=self.index_name,
+                body={"ids": missing_ids},
+                _source_includes=["embedding"],
+            )
+        except Exception as exc:
+            logger.warning(
+                "OpenSearch mget for %d BM25-only chunk embedding(s) failed: %s",
+                len(missing_ids),
+                exc,
+            )
+            return {}
+
+        computed: dict[str, float] = {}
+        for doc in response.get("docs", []):
+            if not doc.get("found"):
+                continue
+            cid = str(doc.get("_id", ""))
+            raw_vec = doc.get("_source", {}).get("embedding")
+            if not raw_vec or len(raw_vec) != self.dimension:
+                continue
+            vec = l2_normalize(np.asarray(raw_vec, dtype=np.float32).reshape(-1))
+            computed[cid] = float(np.dot(vec, q_norm))
+        return computed
 
     def hybrid_search(
         self,
@@ -230,7 +366,7 @@ class OpenSearchVectorStore:
         if top_k <= 0:
             return []
         client = self._get_client()
-        q_vec = np.asarray(query_embedding, dtype=np.float32).reshape(-1)
+        q_vec = l2_normalize(np.asarray(query_embedding, dtype=np.float32).reshape(-1))
         if q_vec.shape[0] != self.dimension:
             raise ValueError(
                 f"Expected query embedding dim {self.dimension}, got {q_vec.shape[0]}"
@@ -281,8 +417,15 @@ class OpenSearchVectorStore:
             return []
 
         fused = reciprocal_rank_fusion([knn_ranking, bm25_ranking], rrf_k=self.rrf_k)
+        top_fused = fused[:top_k]
+
+        # Backfill exact cosine similarity for BM25-only hits absent from k-NN results.
+        missing_ids = [cid for cid, _ in top_fused if cid not in dense_scores]
+        if missing_ids:
+            dense_scores.update(self._compute_missing_dense_scores(missing_ids, q_vec))
+
         results: list[SearchHit] = []
-        for cid, rrf_score in fused[:top_k]:
+        for cid, rrf_score in top_fused:
             src = docs_by_id[cid]
             results.append(
                 SearchHit(
@@ -291,7 +434,7 @@ class OpenSearchVectorStore:
                     file_name=str(src.get("file_name", "")),
                     source=str(src.get("source", "gdrive")),
                     mime_type=str(src.get("mime_type", "")),
-                    modified_time=str(src.get("modified_time", "")),
+                    modified_time=str(src.get("modified_time") or ""),
                     page=int(src.get("page", 1)),
                     chunk_index=int(src.get("chunk_index", 0)),
                     chunk_text=str(src.get("chunk_text", "")),

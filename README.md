@@ -89,7 +89,15 @@ docker compose up --build
 
 This runs:
 - `opensearch` (single-node OpenSearch 2.18.0, security disabled for local dev, persisted `opensearch-data` volume) on port `9200`.
-- `api` (FastAPI with `VECTOR_STORE=opensearch`, `OPENSEARCH_HOST=opensearch`) on port `8000`, mounting `./storage` and `./credentials:ro`.
+- `api` (FastAPI with `VECTOR_STORE=opensearch`, `OPENSEARCH_HOST=opensearch`, `OPENSEARCH_URL=` cleared) on port `8000`, mounting `./storage`, `./credentials` (read-write for OAuth token refresh persistence), and a named `hf-cache` volume for Hugging Face model weights.
+
+## Web UI (`/ui`)
+
+Open **[http://localhost:8000/ui](http://localhost:8000/ui)** (visiting `GET /` automatically redirects to `/ui`) to interactively test every endpoint from a zero-build vanilla HTML/CSS/ES6 JS frontend (`app/static/`):
+
+- **Sync & Index Inspector (left sidebar):** live `GET /health` status strip (`status`, `vector_store`, `documents_indexed`, `sync_version`), Drive sync controls (`folder_id` override, `Force full sync`, async polling vs blocking `wait=true`), Last Sync Report card with collapsible per-file errors, and synced document list with MIME badges.
+- **Metadata Filter Controls:** per-document checkboxes (`filters.file_name`), MIME type dropdown (`filters.mime_type`), `top_k` slider (`1–10`), and `Clear filters`.
+- **Chat & Citation Inspector (main area):** `localStorage`-persisted chat thread, collapsible quick-test prompt chips, **`Live`** vs **`Cached`** badges with client-side latency (`ms`), **`Out of Scope / Refusal`** badge, `sources[]` chips, collapsible `Citations (N)` cards with similarity bars and excerpts, and a one-click **`Re-run last query`** button.
 
 ## Environment Configuration (`.env`)
 
@@ -237,6 +245,32 @@ curl http://localhost:8000/sync-status/8a4f2c1b9e034d2aa9e5b731d7b112c0
 }
 ```
 
+### 4.5. List Synced Documents (`GET /documents`)
+
+```bash
+curl http://localhost:8000/documents
+```
+
+```json
+{
+  "sync_version": 2,
+  "total": 3,
+  "documents": [
+    {
+      "doc_id": "1xRefundPolicyDocId",
+      "file_name": "refund_policy.txt",
+      "mime_type": "text/plain",
+      "modified_time": "2026-02-01T00:00:00Z",
+      "chunk_count": 5,
+      "synced_at": "2026-12-29T08:40:01Z",
+      "source": "gdrive",
+      "md5_checksum": "d41d8cd98f00b204e9800998ecf8427e",
+      "web_view_link": "https://drive.google.com/file/d/1xRefundPolicyDocId/view"
+    }
+  ]
+}
+```
+
 ### 5. Grounded Q&A — Normal (`POST /ask`)
 
 ```bash
@@ -278,6 +312,24 @@ curl -X POST http://localhost:8000/ask \
       "source": "gdrive"
     }
   }'
+```
+
+```json
+{
+  "answer": "Customers may request a full refund within 30 calendar days of initial purchase; annual plans canceled between days 31 and 90 qualify for a prorated refund minus a 10% administrative fee.",
+  "sources": ["refund_policy.txt"],
+  "citations": [
+    {
+      "doc_id": "1xRefundPolicyDocId",
+      "file_name": "refund_policy.txt",
+      "chunk_index": 0,
+      "page": 1,
+      "score": 0.8421,
+      "excerpt": "Customers who subscribe directly to Acme Cloud Services monthly or annual self-serve plans may request a full refund within 30 calendar days..."
+    }
+  ],
+  "cached": false
+}
 ```
 
 ### 7. Grounded Q&A — Cache Hit (`POST /ask`)
@@ -325,6 +377,13 @@ curl -X POST http://localhost:8000/ask \
 - **Incremental Sync Diffing:** Tracking `(doc_id, modified_time, md5_checksum)` in SQLite lets routine syncs skip unchanged files without downloading bytes or calling the embedder, while still catching Google Docs (which omit `md5Checksum` in Drive v3) via `modified_time` and catching content-only binary swaps via `md5_checksum`. Pruning deleted `doc_id`s removes both vector chunks and raw mirror files. At larger scale, replace polling with Drive `changes().watch` push webhooks and a durable worker queue (Celery/Temporal/SQS) so multiple API replicas share ingestion state.
 - **Cache Invalidation via `sync_version`:** Keying the TTL/LRU answer cache by `(normalized_query, top_k, filters, sync_version)` gives `O(1)` global invalidation on any Drive add/update/delete without complex document-to-query dependency graphs, while preserving warm cache entries during no-op syncs. In multi-replica deployments, swap the in-process `OrderedDict` cache for Redis storing `sync_version` in Postgres/Redis so all pods share cache hits and invalidate atomically.
 - **Local FAISS vs. OpenSearch:** `FaissVectorStore` (`IndexFlatIP` + `BM25Okapi`) gives zero-infrastructure local development with exact cosine similarity and disk persistence, though deletions rebuild the flat index in memory. Production workloads above ~100k chunks should run `OpenSearchVectorStore` with multi-node replication, TLS/auth enabled, and Lucene HNSW tuning (`m`, `ef_construction`).
+
+### Known Limitations & Production Notes
+
+- **Scanned / Image-Only PDFs:** Text extraction uses PyMuPDF's embedded text layer; scanned PDFs require an OCR pre-processing stage (e.g., Tesseract or Google Document AI) before chunking.
+- **Superseded / Conflicting Policies (`Archive/`):** All non-trashed supported files under `GDRIVE_FOLDER_ID` are indexed equally. If a Drive tree contains older policy drafts under `Archive/` folders, exclude them during sync or pass metadata `filters` so answers stay anchored to current policies.
+- **Document-Level ACLs (`Restricted/`):** Service-account sync indexes everything shared with the service account into one shared vector index; multi-user deployments serving `Restricted/` folders should propagate Drive ACLs/permissions into chunk metadata and enforce caller-scoped pre-filters on every `/ask` request.
+- **Linux Docker Bind Mounts:** Before running `docker compose up` on Linux, run `mkdir -p storage credentials` owned by UID `1000` (matching the container's `appuser`) so Docker does not auto-create `./storage` as `root:root`.
 
 ## Testing
 

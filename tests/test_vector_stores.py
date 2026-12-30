@@ -32,6 +32,7 @@ def _make_chunk(
     *,
     mime_type: str = TEXT_PLAIN_MIME,
     source: str = "gdrive",
+    modified_time: str = "2026-01-01T00:00:00Z",
     page: int = 1,
     chunk_index: int = 0,
 ) -> Chunk:
@@ -42,7 +43,7 @@ def _make_chunk(
         file_name=file_name,
         source=source,
         mime_type=mime_type,
-        modified_time="2026-01-01T00:00:00Z",
+        modified_time=modified_time,
         page=page,
         chunk_index=chunk_index,
     )
@@ -60,7 +61,9 @@ def test_faiss_upsert_persist_delete_hybrid_and_filters(tmp_path: Path) -> None:
     ]
     vecs = np.vstack([_basis_vec(0), _basis_vec(1), _basis_vec(2), _basis_vec(0)]).astype(np.float32)
 
-    assert store.upsert_chunks(chunks, vecs) == 4
+    upsert_res = store.upsert_chunks(chunks, vecs)
+    assert upsert_res.indexed_count == 4
+    assert upsert_res.failed_doc_errors == {}
     assert store.count() == 4
     assert (store_dir / "index.faiss").is_file()
     assert (store_dir / "metadata.json").is_file()
@@ -128,9 +131,15 @@ def test_faiss_upsert_persist_delete_hybrid_and_filters(tmp_path: Path) -> None:
     assert all(h.source == "gdrive" for h in by_source)
     assert all(h.chunk_id != "c4" for h in by_source)
 
-    # Delete by doc_id rebuilds index and removes all chunks of d1.
-    assert reloaded.delete_by_doc_id("d1") == 2
+    # Delete only stale chunks for d1 (keep c1, prune c2).
+    assert reloaded.delete_stale_chunks("d1", ["c1"]) == 1
+    assert reloaded.count() == 3
+    assert reloaded.hybrid_search("prorated", _basis_vec(1), top_k=3, filters=MetadataFilter(doc_id="d1"))[0].chunk_id == "c1"
+
+    # Delete remaining chunk for d1 by doc_id and reload.
+    assert reloaded.delete_by_doc_id("d1") == 1
     assert reloaded.count() == 2
+    reloaded.refresh()
     after_reload = FaissVectorStore(index_dir=store_dir, dimension=8, rrf_k=60)
     assert after_reload.count() == 2
     assert after_reload.hybrid_search(
@@ -141,10 +150,19 @@ def test_faiss_upsert_persist_delete_hybrid_and_filters(tmp_path: Path) -> None:
     ) == []
 
 
-def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
+def test_opensearch_mapping_query_builders_and_hybrid_rrf(caplog: Any) -> None:
     mock_client = MagicMock()
-    mock_client.indices.exists.return_value = False
-    mock_client.delete_by_query.return_value = {"deleted": 2}
+    mock_client.indices.exists.side_effect = [False, True]
+    mock_client.delete_by_query.return_value = {"deleted": 2, "version_conflicts": 1}
+    mock_client.mget.return_value = {
+        "docs": [
+            {
+                "_id": "c_bm25_only",
+                "found": True,
+                "_source": {"embedding": [0.8, 0.6, 0.0, 0.0]},
+            }
+        ]
+    }
     mock_client.search.side_effect = [
         # k-NN response (Lucene cosinesimil raw scores in [0, 1])
         {
@@ -183,7 +201,7 @@ def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
                 ]
             }
         },
-        # BM25 response boosts c2 to rank 1
+        # BM25 response returns c2 (also in k-NN) and c_bm25_only (absent from k-NN)
         {
             "hits": {
                 "hits": [
@@ -201,7 +219,22 @@ def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
                             "chunk_index": 1,
                             "chunk_text": "Prorated refund",
                         },
-                    }
+                    },
+                    {
+                        "_id": "c_bm25_only",
+                        "_score": 5.9,
+                        "_source": {
+                            "chunk_id": "c_bm25_only",
+                            "doc_id": "d1",
+                            "file_name": "compliance_sop.txt",
+                            "source": "gdrive",
+                            "mime_type": TEXT_PLAIN_MIME,
+                            "modified_time": None,
+                            "page": 1,
+                            "chunk_index": 0,
+                            "chunk_text": "SOP-SEC-014 incident SLA",
+                        },
+                    },
                 ]
             }
         },
@@ -218,6 +251,7 @@ def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
     assert body["mappings"]["properties"]["chunk_text"]["type"] == "text"
     assert body["mappings"]["properties"]["doc_id"]["type"] == "keyword"
     assert body["mappings"]["properties"]["file_name"]["type"] == "keyword"
+    assert body["mappings"]["properties"]["file_name"]["fields"]["text"]["type"] == "text"
     assert body["mappings"]["properties"]["mime_type"]["type"] == "keyword"
     assert body["mappings"]["properties"]["source"]["type"] == "keyword"
 
@@ -231,6 +265,14 @@ def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
         source="gdrive",
     )
     bm25_q = store.build_bm25_query("prorated refund", candidate_k=10, filters=filt)
+    assert bm25_q["query"]["bool"]["must"] == [
+        {
+            "multi_match": {
+                "query": "prorated refund",
+                "fields": ["chunk_text^1", "file_name.text^0.5"],
+            }
+        }
+    ]
     bm25_filters = bm25_q["query"]["bool"]["filter"]
     assert len(bm25_filters) == 4
     assert {"terms": {"file_name": ["refund_policy.txt", "policy_v2.txt"]}} in bm25_filters
@@ -242,30 +284,78 @@ def test_opensearch_mapping_query_builders_and_hybrid_rrf() -> None:
     unfiltered_knn = store.build_knn_query([1.0, 0.0, 0.0, 0.0], candidate_k=10)
     assert "filter" not in unfiltered_knn["query"]["knn"]["embedding"]
 
-    with patch("opensearchpy.helpers.bulk", return_value=(1, [])) as mock_bulk:
-        chunk = _make_chunk("c1", "d1", "refund_policy.txt", "30-day refund window")
-        count = store.upsert_chunks([chunk], np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
-        assert count == 1
+    # Blank modified_time coerced to None; bulk uses refresh=False, stats_only=False;
+    # per-item bulk error isolates bad doc d2 while healthy doc d1 succeeds.
+    bulk_errors = [
+        {
+            "index": {
+                "_id": "c_bad",
+                "status": 400,
+                "error": {"type": "mapper_parsing_exception", "reason": "bad field"},
+            }
+        }
+    ]
+    with patch("opensearchpy.helpers.bulk", return_value=(1, bulk_errors)) as mock_bulk:
+        c_ok = _make_chunk("c_ok", "d1", "refund_policy.txt", "30-day window", modified_time="   ")
+        c_bad = _make_chunk("c_bad", "d2", "broken.txt", "bad doc", modified_time="")
+        result = store.upsert_chunks(
+            [c_ok, c_bad],
+            np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float32),
+        )
+        assert result.indexed_count == 1
+        assert "d2" in result.failed_doc_errors
+        assert "d1" not in result.failed_doc_errors
+        assert "mapper_parsing_exception" in result.failed_doc_errors["d2"]
+        assert mock_bulk.call_args.kwargs["refresh"] is False
+        assert mock_bulk.call_args.kwargs["raise_on_error"] is False
+        assert mock_bulk.call_args.kwargs["stats_only"] is False
         sent_actions = mock_bulk.call_args.args[1]
-        assert sent_actions[0]["_id"] == "c1"
-        assert sent_actions[0]["_source"]["embedding"] == [1.0, 0.0, 0.0, 0.0]
+        assert sent_actions[0]["_id"] == "c_ok"
+        assert sent_actions[0]["_source"]["modified_time"] is None
+        assert sent_actions[1]["_source"]["modified_time"] is None
 
-    assert store.delete_by_doc_id("d1") == 2
+    with caplog.at_level("WARNING"):
+        assert store.delete_by_doc_id("d1") == 2
+    assert any("version conflict" in rec.message for rec in caplog.records)
+    assert mock_client.delete_by_query.call_args.kwargs["refresh"] is False
     assert mock_client.delete_by_query.call_args.kwargs["body"] == {
         "query": {"term": {"doc_id": "d1"}}
     }
 
+    # Stale chunk deletion keeps only newly indexed chunk IDs for doc_id.
+    store.delete_stale_chunks("d1", ["c_ok"])
+    assert mock_client.delete_by_query.call_args.kwargs["body"] == {
+        "query": {
+            "bool": {
+                "must": [{"term": {"doc_id": "d1"}}],
+                "must_not": [{"ids": {"values": ["c_ok"]}}],
+            }
+        }
+    }
+
+    store.refresh()
+    mock_client.indices.refresh.assert_called_once_with(index="test_idx")
+
+    # Hybrid search backfills exact cosine score for BM25-only hit via mget.
     hits = store.hybrid_search(
-        "prorated refund",
+        "SOP-SEC-014 refund",
         np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
-        top_k=2,
+        top_k=3,
         candidate_k=10,
         filters=filt,
     )
-    assert len(hits) == 2
+    assert len(hits) == 3
+    by_id = {h.chunk_id: h for h in hits}
     assert hits[0].chunk_id == "c2"  # Rank 2 dense + Rank 1 BM25 > Rank 1 dense only
-    assert np.isclose(hits[0].dense_score, 0.5, atol=1e-5)
-    assert np.isclose(hits[1].dense_score, 0.8, atol=1e-5)
+    assert np.isclose(by_id["c2"].dense_score, 0.5, atol=1e-5)
+    assert np.isclose(by_id["c1"].dense_score, 0.8, atol=1e-5)
+    assert np.isclose(by_id["c_bm25_only"].dense_score, 0.8, atol=1e-5)  # dot([0.8,0.6,0,0],[1,0,0,0])
+    assert by_id["c_bm25_only"].modified_time == ""
+    mock_client.mget.assert_called_once_with(
+        index="test_idx",
+        body={"ids": ["c_bm25_only"]},
+        _source_includes=["embedding"],
+    )
     assert np.isclose(opensearch_cosine_score_to_similarity(0.5), 0.0)
     assert np.isclose(opensearch_cosine_score_to_similarity(1.0), 1.0)
     assert mock_client.search.call_count == 2

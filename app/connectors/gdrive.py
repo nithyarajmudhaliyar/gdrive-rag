@@ -144,12 +144,20 @@ class GoogleDriveConnector:
 
     def _persist_oauth_token(self, creds: Any) -> None:
         token_path = Path(self.oauth_token_file)
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(creds.to_json(), encoding="utf-8")
         try:
-            os.chmod(token_path, 0o600)
-        except OSError:
-            pass
+            token_path.parent.mkdir(parents=True, exist_ok=True)
+            token_path.write_text(creds.to_json(), encoding="utf-8")
+            try:
+                os.chmod(token_path, 0o600)
+            except OSError:
+                pass
+        except OSError as exc:
+            logger.warning(
+                "Could not persist refreshed OAuth token to %s (%s); "
+                "continuing with in-memory credentials.",
+                token_path,
+                exc,
+            )
 
     def _load_oauth_credentials(self) -> Any:
         from google.oauth2.credentials import Credentials
